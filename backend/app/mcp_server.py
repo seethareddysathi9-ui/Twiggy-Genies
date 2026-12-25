@@ -5,7 +5,7 @@ Exposes 8 tools over Streamable HTTP at /mcp.
 """
 
 from typing import Optional
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 
 from app.auth import decode_access_token
 from app.db import SessionLocal
@@ -54,6 +54,13 @@ def _get_user_from_token(token_header: str, db) -> User:
         raise ValueError("User not found or account deactivated")
 
     return user
+
+
+def _token(ctx: Context, authorization: Optional[str]) -> str:
+    """Use the HTTP Authorization header; fall back to the tool argument."""
+    headers = ctx.headers if ctx else None
+    header = headers.get("authorization") if headers else None
+    return header or authorization or ""
 
 
 def _error(msg: str) -> dict:
@@ -276,14 +283,14 @@ async def get_menu(
     description=(
         "Add a dish to the cart. "
         "dish_id: dataset dish ID. quantity: 1-20. "
-        "authorization: your Bearer token. "
-        "All cart items must come from the same restaurant."
+                "All cart items must come from the same restaurant."
     ),
 )
 async def add_to_cart(
     dish_id: str,
     quantity: int,
-    authorization: str,
+    authorization: Optional[str] = None,
+    ctx: Context = None,
 ) -> dict:
 
     if quantity < 1 or quantity > 20:
@@ -294,7 +301,7 @@ async def add_to_cart(
     try:
         try:
             user = _get_user_from_token(
-                authorization, db
+                _token(ctx, authorization), db
             )
         except ValueError as e:
             return _error(str(e))
@@ -441,17 +448,19 @@ async def add_to_cart(
     name="view_cart",
     description=(
         "View the current cart with all items and totals. "
-        "authorization: your Bearer token."
     ),
 )
-async def view_cart(authorization: str) -> dict:
+async def view_cart(
+    authorization: Optional[str] = None,
+    ctx: Context = None,
+) -> dict:
 
     db = SessionLocal()
 
     try:
         try:
             user = _get_user_from_token(
-                authorization, db
+                _token(ctx, authorization), db
             )
         except ValueError as e:
             return _error(str(e))
@@ -521,14 +530,17 @@ async def view_cart(authorization: str) -> dict:
         "Does NOT place the order."
     ),
 )
-async def preview_order(authorization: str) -> dict:
+async def preview_order(
+    authorization: Optional[str] = None,
+    ctx: Context = None,
+) -> dict:
 
     db = SessionLocal()
 
     try:
         try:
             user = _get_user_from_token(
-                authorization, db
+                _token(ctx, authorization), db
             )
         except ValueError as e:
             return _error(str(e))
@@ -556,10 +568,11 @@ async def preview_order(authorization: str) -> dict:
     ),
 )
 async def place_order(
-    authorization: str,
     confirmation_id: str,
     delivery_address: Optional[str] = None,
     confirm_high_value: bool = False,
+    authorization: Optional[str] = None,
+    ctx: Context = None,
 ) -> dict:
 
     db = SessionLocal()
@@ -567,7 +580,7 @@ async def place_order(
     try:
         try:
             user = _get_user_from_token(
-                authorization, db
+                _token(ctx, authorization), db
             )
         except ValueError as e:
             return _error(str(e))
@@ -601,7 +614,8 @@ async def place_order(
 )
 async def track_order(
     order_id: int,
-    authorization: str,
+    authorization: Optional[str] = None,
+    ctx: Context = None,
 ) -> dict:
 
     db = SessionLocal()
@@ -609,7 +623,7 @@ async def track_order(
     try:
         try:
             user = _get_user_from_token(
-                authorization, db
+                _token(ctx, authorization), db
             )
         except ValueError as e:
             return _error(str(e))
@@ -674,7 +688,8 @@ async def track_order(
 )
 async def cancel_order(
     order_id: int,
-    authorization: str,
+    authorization: Optional[str] = None,
+    ctx: Context = None,
 ) -> dict:
 
     CANCELLABLE = {"PLACED", "ACCEPTED"}
@@ -684,7 +699,7 @@ async def cancel_order(
     try:
         try:
             user = _get_user_from_token(
-                authorization, db
+                _token(ctx, authorization), db
             )
         except ValueError as e:
             return _error(str(e))
