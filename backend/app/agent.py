@@ -9,6 +9,7 @@ cart operations and order management.
 """
 
 import json
+import os
 import re
 from typing import Any
 
@@ -16,7 +17,10 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 
-MCP_URL = "http://127.0.0.1:8000/mcp"
+MCP_URL = os.getenv(
+    "MCP_URL",
+    f"http://127.0.0.1:{os.getenv('PORT', '8000')}/mcp"
+)
 
 _pending_orders: dict[str, dict[str, Any]] = {}
 _conversation_state: dict[str, dict[str, Any]] = {}
@@ -210,13 +214,11 @@ def _filter_menu_result(
         if not isinstance(dish, dict):
             continue
 
-        # Exclude dishes containing profile allergens.
         if profile_allergens.intersection(_dish_allergens(dish)):
             continue
 
         veg_type = str(dish.get("veg_type", "")).lower()
 
-        # Apply dietary preferences.
         if effective_diet == "veg" and veg_type != "veg":
             continue
 
@@ -231,7 +233,6 @@ def _filter_menu_result(
             if veg_type not in {"veg", "eggetarian"}:
                 continue
 
-        # Apply budget.
         if effective_budget is not None:
             try:
                 if float(dish.get("price", 0)) > effective_budget:
@@ -239,7 +240,6 @@ def _filter_menu_result(
             except (TypeError, ValueError):
                 continue
 
-        # Spicy means at least the requested spice level.
         if min_spice is not None:
             try:
                 if int(dish.get("spice_level", 0)) < min_spice:
@@ -317,7 +317,13 @@ class TwiggyAgent:
                         profile or {}
                     )
 
-        except Exception:
+        except Exception as exc:
+            print(
+                f"[agent] MCP connection/processing failed: "
+                f"{type(exc).__name__}: {exc}",
+                flush=True
+            )
+
             return {
                 "reply": (
                     "I couldn't connect to the ordering service. "
@@ -354,12 +360,10 @@ class TwiggyAgent:
             }
         )
 
-        # Refresh profile information on every request.
         profile_city = profile.get("city")
         profile_diet = _normalise_diet(profile.get("diet"))
         profile_budget = profile.get("budget", 0) or 0
 
-        # Use profile city unless the user has selected another city.
         if profile_city and not state.get("preferred_city"):
             state["preferred_city"] = profile_city
 
@@ -573,7 +577,6 @@ class TwiggyAgent:
 
             restaurants = result.get("restaurants", [])
 
-            # Apply ETA locally as an additional filter.
             requested_eta = state.get("preferred_eta")
 
             if requested_eta is not None:
