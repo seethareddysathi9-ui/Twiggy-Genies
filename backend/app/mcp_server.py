@@ -5,13 +5,19 @@ Exposes 8 tools over Streamable HTTP at /mcp.
 """
 
 from typing import Optional
+
 from mcp.server.mcpserver import Context, MCPServer
 
 from app.auth import decode_access_token
 from app.db import SessionLocal
 from app.models import (
-    Cart, CartItem, Dish, Order, OrderItem,
-    Restaurant, User, UserProfile,
+    Cart,
+    CartItem,
+    Dish,
+    Order,
+    OrderItem,
+    Restaurant,
+    User,
 )
 from app.order_service import (
     preview_order_service,
@@ -51,7 +57,9 @@ def _get_user_from_token(token_header: str, db) -> User:
     user = db.get(User, user_id)
 
     if not user or not user.is_active:
-        raise ValueError("User not found or account deactivated")
+        raise ValueError(
+            "User not found or account deactivated"
+        )
 
     return user
 
@@ -129,8 +137,6 @@ async def search_restaurants(
                 Restaurant.price_band <= max_price_band
             )
 
-        # FIX: Find restaurants offering vegetarian dishes.
-        # A restaurant can offer both veg and non-veg food.
         if veg_only:
             vegetarian_ids = (
                 db.query(Dish.restaurant_id)
@@ -142,7 +148,6 @@ async def search_restaurants(
                 Restaurant.id.in_(vegetarian_ids)
             )
 
-        # Optional dish-level budget filtering.
         if max_dish_price is not None:
             dish_query = db.query(
                 Dish.restaurant_id
@@ -155,9 +160,7 @@ async def search_restaurants(
                     Dish.veg_type == "veg"
                 )
 
-            affordable_ids = (
-                dish_query.distinct()
-            )
+            affordable_ids = dish_query.distinct()
 
             q = q.filter(
                 Restaurant.id.in_(affordable_ids)
@@ -219,9 +222,9 @@ async def search_restaurants(
 @mcp_server.tool(
     name="get_menu",
     description=(
-        "Get the menu for a restaurant by ID. "
-        "Optionally filter by veg_type, jain_only, "
-        "max_price, max_spice."
+        "Get a restaurant menu by ID. Applies the user's saved "
+        "dietary and allergen restrictions, with optional "
+        "veg_type, jain_only, max_price, and max_spice filters."
     ),
 )
 async def get_menu(
@@ -230,44 +233,91 @@ async def get_menu(
     jain_only: bool = False,
     max_price: Optional[int] = None,
     max_spice: Optional[int] = None,
+    authorization: Optional[str] = None,
+    ctx: Context = None,
 ) -> dict:
 
     db = SessionLocal()
 
     try:
-        r = db.get(Restaurant, restaurant_id)
+        try:
+            user = _get_user_from_token(
+                _token(ctx, authorization), db
+            )
+        except ValueError as e:
+            return _error(str(e))
 
-        if not r:
+        restaurant = db.get(Restaurant, restaurant_id)
+
+        if not restaurant:
             return _error(
                 f"Restaurant '{restaurant_id}' not found"
             )
 
-        q = db.query(Dish).filter(
+        query = db.query(Dish).filter(
             Dish.restaurant_id == restaurant_id
         )
 
         if veg_type:
-            q = q.filter(Dish.veg_type == veg_type)
+            query = query.filter(
+                Dish.veg_type == veg_type
+            )
 
         if jain_only:
-            q = q.filter(Dish.jain_friendly == True)
+            query = query.filter(
+                Dish.jain_friendly.is_(True)
+            )
 
         if max_price is not None:
-            q = q.filter(Dish.price <= max_price)
+            query = query.filter(
+                Dish.price <= max_price
+            )
 
         if max_spice is not None:
-            q = q.filter(Dish.spice_level <= max_spice)
+            query = query.filter(
+                Dish.spice_level <= max_spice
+            )
 
-        dishes = q.order_by(
+        dishes = query.order_by(
             Dish.rating.desc()
         ).all()
 
+        profile = user.profile
+
+        user_diet = (
+            profile.diet if profile else "nonveg"
+        )
+
+        user_allergens = (
+            profile.get_allergen_list()
+            if profile else []
+        )
+
+        safe_dishes = []
+
+        for dish in dishes:
+            item = {
+                "dish_id": dish.id,
+                "dish_name": dish.name,
+                "veg_type": dish.veg_type,
+                "jain_friendly": dish.jain_friendly,
+                "allergens": dish.get_allergen_list(),
+            }
+
+            if check_dietary(user_diet, [item]):
+                continue
+
+            if check_allergens(user_allergens, [item]):
+                continue
+
+            safe_dishes.append(_dish_out(dish))
+
         return {
             "restaurant_id": restaurant_id,
-            "restaurant_name": r.name,
-            "is_open": r.is_open,
-            "dishes": [_dish_out(d) for d in dishes],
-            "count": len(dishes),
+            "restaurant_name": restaurant.name,
+            "is_open": restaurant.is_open,
+            "dishes": safe_dishes,
+            "count": len(safe_dishes),
         }
 
     finally:
@@ -283,7 +333,7 @@ async def get_menu(
     description=(
         "Add a dish to the cart. "
         "dish_id: dataset dish ID. quantity: 1-20. "
-                "All cart items must come from the same restaurant."
+        "All cart items must come from the same restaurant."
     ),
 )
 async def add_to_cart(
@@ -294,7 +344,9 @@ async def add_to_cart(
 ) -> dict:
 
     if quantity < 1 or quantity > 20:
-        return _error("quantity must be between 1 and 20")
+        return _error(
+            "quantity must be between 1 and 20"
+        )
 
     db = SessionLocal()
 
@@ -365,7 +417,7 @@ async def add_to_cart(
         if not restaurant.is_open:
             return _error(
                 f"Restaurant '{restaurant.name}' "
-                f"is currently closed"
+                "is currently closed"
             )
 
         cart = db.query(Cart).filter(
@@ -447,7 +499,7 @@ async def add_to_cart(
 @mcp_server.tool(
     name="view_cart",
     description=(
-        "View the current cart with all items and totals. "
+        "View the current cart with all items and totals."
     ),
 )
 async def view_cart(
@@ -501,10 +553,12 @@ async def view_cart(
         restaurant_name = None
 
         if cart.restaurant_id:
-            r = db.get(
+            restaurant = db.get(
                 Restaurant, cart.restaurant_id
             )
-            restaurant_name = r.name if r else None
+            restaurant_name = (
+                restaurant.name if restaurant else None
+            )
 
         return {
             "restaurant_id": cart.restaurant_id,

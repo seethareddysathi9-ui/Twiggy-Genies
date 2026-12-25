@@ -1,3 +1,4 @@
+
 """
 Twiggy Genie - MCP-connected ordering assistant.
 
@@ -127,6 +128,14 @@ def _extract_cuisine(message: str):
 
 def _extract_spice(message: str):
     lower = message.lower()
+
+    # Negative/mild spice requests must be checked first.
+    if re.search(
+        r"\b(?:not|no|less)\s+(?:too\s+)?spicy\b"
+        r"|\bmild(?:ly)?\b",
+        lower,
+    ):
+        return -1
 
     if any(word in lower for word in [
         "very spicy", "extra spicy", "spiciest"
@@ -303,8 +312,15 @@ def _filter_menu_result(
 
         if min_spice is not None:
             try:
-                if int(dish.get("spice_level", 0)) < min_spice:
+                spice_level = int(dish.get("spice_level", 0))
+
+                # -1 means mild/not spicy.
+                if min_spice == -1 and spice_level > 2:
                     continue
+
+                if min_spice > 0 and spice_level < min_spice:
+                    continue
+
             except (TypeError, ValueError):
                 continue
 
@@ -543,6 +559,11 @@ class TwiggyAgent:
                 "find food",
                 "search food",
                 "find me food",
+                "food options",
+                "find vegetarian food",
+                "find veg food",
+                "show food",
+                "food near",
             ])
         )
 
@@ -550,25 +571,21 @@ class TwiggyAgent:
             state.get("pending_clarification")
             == "food_preference"
             or (
-                requested_diet is not None
-                and (
-                    cuisine is not None
-                    or budget is not None
-                    or eta is not None
-                )
-            )
-            or (
-                spice is not None
-                and (
-                    budget is not None
-                    or eta is not None
-                )
+                "menu" not in lower
+                and any(value is not None for value in [
+                    requested_diet,
+                    cuisine,
+                    budget,
+                    eta,
+                    spice,
+                    city,
+                ])
             )
         )
 
         if explicit_search or has_food_preference:
 
-            # FIX: A new explicit search must not inherit
+            # A new explicit search must not inherit
             # filters from an unrelated previous search.
             if explicit_search:
                 state["preferred_cuisine"] = cuisine
@@ -600,8 +617,6 @@ class TwiggyAgent:
                 if requested_diet is not None:
                     state["preferred_veg_type"] = requested_diet
 
-            # Explicit restaurant searches use only the
-            # filters mentioned in the current request.
             if explicit_search:
                 effective_diet = requested_diet
                 effective_budget = budget
@@ -796,6 +811,7 @@ class TwiggyAgent:
                     "get_menu",
                     {
                         "restaurant_id": restaurant_id,
+                        "authorization": authorization,
                         "veg_type": (
                             "veg"
                             if effective_diet in {"veg", "jain"}
@@ -835,7 +851,11 @@ class TwiggyAgent:
                     "result": result,
                 }
 
-            if number_match or restaurant_match:
+            # If the user explicitly asks for a menu by ID,
+            # allow the direct menu branch below to handle it.
+            if number_match or (
+                restaurant_match and "menu" not in lower
+            ):
                 return {
                     "reply": (
                         "That selection is not in the list. "
@@ -1023,6 +1043,7 @@ class TwiggyAgent:
                 "get_menu",
                 {
                     "restaurant_id": restaurant_id,
+                    "authorization": authorization,
                     "veg_type": (
                         "veg"
                         if effective_diet in {"veg", "jain"}
@@ -1224,7 +1245,10 @@ class TwiggyAgent:
             menu = await self.call_tool(
                 session,
                 "get_menu",
-                {"restaurant_id": restaurant_id},
+                {
+                    "restaurant_id": restaurant_id,
+                    "authorization": authorization,
+                },
             )
 
             if "error" in menu:
