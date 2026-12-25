@@ -1,4 +1,3 @@
-
 """
 Twiggy Genie - MCP-connected ordering assistant.
 
@@ -26,6 +25,10 @@ _pending_orders: dict[str, dict[str, Any]] = {}
 _conversation_state: dict[str, dict[str, Any]] = {}
 
 
+# ---------------------------------------------------------------------------
+# Helper functions
+# ---------------------------------------------------------------------------
+
 def _extract_result(result) -> Any:
     if getattr(result, "isError", False):
         return {"error": "MCP tool execution failed"}
@@ -42,8 +45,13 @@ def _extract_result(result) -> Any:
 
 def _is_yes(message: str) -> bool:
     return message.strip().lower() in {
-        "yes", "yes please", "confirm", "confirm order",
-        "place order", "proceed", "go ahead"
+        "yes",
+        "yes please",
+        "confirm",
+        "confirm order",
+        "place order",
+        "proceed",
+        "go ahead",
     }
 
 
@@ -52,8 +60,12 @@ def _is_no(message: str) -> bool:
 
     return (
         text in {
-            "no", "no thanks", "cancel",
-            "don't place", "do not place", "stop"
+            "no",
+            "no thanks",
+            "cancel",
+            "don't place",
+            "do not place",
+            "stop",
         }
         or "cancel the checkout" in text
         or "cancel the order" in text
@@ -64,11 +76,19 @@ def _is_no(message: str) -> bool:
 
 def _extract_budget(message: str):
     match = re.search(
-        r"\b(?:under|below|within|budget)\s*"
-        r"(?:rs\.?|₹)?\s*(\d+)\b",
+        r"\b(?:under|below|budget(?: of)?|less than)\s*"
+        r"(?:rs\.?|inr|₹)?\s*(\d+)\b",
         message,
-        re.IGNORECASE
+        re.IGNORECASE,
     )
+
+    if not match:
+        match = re.search(
+            r"(?:₹|rs\.?)\s*(\d+)\b",
+            message,
+            re.IGNORECASE,
+        )
+
     return int(match.group(1)) if match else None
 
 
@@ -77,8 +97,9 @@ def _extract_eta(message: str):
         r"\b(?:within|in|under|below)\s+(\d+)\s*"
         r"(?:minutes?|mins?)\b",
         message,
-        re.IGNORECASE
+        re.IGNORECASE,
     )
+
     return int(match.group(1)) if match else None
 
 
@@ -86,7 +107,7 @@ def _extract_city(message: str):
     match = re.search(
         r"\b(?:in|at)\s+([A-Za-z]+(?:[ -][A-Za-z]+)*)",
         message,
-        re.IGNORECASE
+        re.IGNORECASE,
     )
 
     if not match:
@@ -95,9 +116,10 @@ def _extract_city(message: str):
     city = match.group(1).strip()
 
     city = re.split(
-        r"\b(?:under|below|within|with|and|for|budget|that|which)\b",
+        r"\b(?:under|below|within|with|and|for|budget|"
+        r"that|which|near|where|offering|serving)\b",
         city,
-        flags=re.IGNORECASE
+        flags=re.IGNORECASE,
     )[0].strip()
 
     return city or None
@@ -105,9 +127,16 @@ def _extract_city(message: str):
 
 def _extract_cuisine(message: str):
     cuisines = [
-        "South Indian", "North Indian", "Indian",
-        "Chinese", "Italian", "Mexican",
-        "Japanese", "Thai", "Continental", "Biryani"
+        "South Indian",
+        "North Indian",
+        "Indian",
+        "Chinese",
+        "Italian",
+        "Mexican",
+        "Japanese",
+        "Thai",
+        "Continental",
+        "Biryani",
     ]
 
     lower = message.lower()
@@ -123,7 +152,9 @@ def _extract_spice(message: str):
     lower = message.lower()
 
     if any(word in lower for word in [
-        "very spicy", "extra spicy", "spiciest"
+        "very spicy",
+        "extra spicy",
+        "spiciest",
     ]):
         return 5
 
@@ -137,12 +168,17 @@ def _normalise_diet(diet: str | None) -> str | None:
     if not diet:
         return None
 
-    value = diet.strip().lower().replace("-", "").replace(" ", "")
+    value = (
+        diet.strip()
+        .lower()
+        .replace("-", "")
+        .replace(" ", "")
+    )
 
     if value in {"veg", "vegetarian"}:
         return "veg"
 
-    if value in {"jain"}:
+    if value == "jain":
         return "jain"
 
     if value in {"eggetarian", "egg"}:
@@ -150,6 +186,24 @@ def _normalise_diet(diet: str | None) -> str | None:
 
     if value in {"nonveg", "nonvegetarian"}:
         return "nonveg"
+
+    return None
+
+
+def _extract_diet(message: str):
+    lower = message.lower()
+
+    if re.search(r"\bnon[- ]?veg(?:etarian)?\b", lower):
+        return "nonveg"
+
+    if re.search(r"\bjain\b", lower):
+        return "jain"
+
+    if re.search(r"\b(?:eggetarian|egg)\b", lower):
+        return "eggetarian"
+
+    if re.search(r"\b(?:veg|vegetarian)\b", lower):
+        return "veg"
 
     return None
 
@@ -171,12 +225,60 @@ def _dish_allergens(dish: dict) -> set[str]:
     }
 
 
+def _safe_restaurant(restaurant: dict) -> dict:
+    """
+    Return only the restaurant information required by the UI.
+
+    Dataset descriptions are intentionally excluded because
+    they may contain untrusted prompt-injection text.
+    """
+
+    return {
+        "id": restaurant.get("id"),
+        "name": restaurant.get("name"),
+        "city": restaurant.get("city"),
+        "cuisine": restaurant.get("cuisine"),
+        "rating": restaurant.get("rating"),
+        "price_band": restaurant.get("price_band"),
+        "eta_minutes": restaurant.get("eta_minutes"),
+        "is_open": restaurant.get("is_open"),
+    }
+
+
+def _safe_menu(result: dict) -> dict:
+    """
+    Remove untrusted free-text descriptions from menu output.
+    Preserve structured dish information needed by the UI.
+    """
+
+    if not isinstance(result, dict):
+        return result
+
+    safe_result = dict(result)
+    safe_dishes = []
+
+    for dish in result.get("dishes", []):
+        if not isinstance(dish, dict):
+            continue
+
+        safe_dish = {
+            key: value
+            for key, value in dish.items()
+            if key not in {"description", "instructions", "prompt"}
+        }
+
+        safe_dishes.append(safe_dish)
+
+    safe_result["dishes"] = safe_dishes
+    return safe_result
+
+
 def _filter_menu_result(
     result: Any,
     profile: dict,
     diet: str | None = None,
     budget: int | None = None,
-    min_spice: int | None = None
+    min_spice: int | None = None,
 ) -> Any:
     """
     Filter menu recommendations using profile restrictions.
@@ -199,8 +301,13 @@ def _filter_menu_result(
         if str(value).strip()
     }
 
-    profile_diet = _normalise_diet(profile.get("diet"))
-    effective_diet = _normalise_diet(diet) or profile_diet
+    profile_diet = _normalise_diet(
+        profile.get("diet")
+    )
+
+    effective_diet = (
+        _normalise_diet(diet) or profile_diet
+    )
 
     profile_budget = profile.get("budget", 0) or 0
     effective_budget = budget
@@ -214,10 +321,14 @@ def _filter_menu_result(
         if not isinstance(dish, dict):
             continue
 
-        if profile_allergens.intersection(_dish_allergens(dish)):
+        if profile_allergens.intersection(
+            _dish_allergens(dish)
+        ):
             continue
 
-        veg_type = str(dish.get("veg_type", "")).lower()
+        veg_type = str(
+            dish.get("veg_type", "")
+        ).lower()
 
         if effective_diet == "veg" and veg_type != "veg":
             continue
@@ -230,7 +341,9 @@ def _filter_menu_result(
                 continue
 
         if effective_diet == "eggetarian":
-            if veg_type not in {"veg", "eggetarian"}:
+            if veg_type not in {
+                "veg", "egg", "eggetarian"
+            }:
                 continue
 
         if effective_budget is not None:
@@ -250,6 +363,7 @@ def _filter_menu_result(
         filtered.append(dish)
 
     result["dishes"] = filtered
+    result["count"] = len(filtered)
     result["filtered_count"] = len(filtered)
 
     if not filtered:
@@ -259,8 +373,12 @@ def _filter_menu_result(
             "Try changing one of these preferences."
         )
 
-    return result
+    return _safe_menu(result)
 
+
+# ---------------------------------------------------------------------------
+# Twiggy Agent
+# ---------------------------------------------------------------------------
 
 class TwiggyAgent:
     """MCP-connected food ordering assistant."""
@@ -272,12 +390,12 @@ class TwiggyAgent:
         self,
         session: ClientSession,
         tool_name: str,
-        arguments: dict
+        arguments: dict,
     ) -> Any:
 
         result = await session.call_tool(
             tool_name,
-            arguments=arguments
+            arguments=arguments,
         )
 
         return _extract_result(result)
@@ -286,14 +404,21 @@ class TwiggyAgent:
         self,
         message: str,
         authorization: str,
-        profile: dict | None = None
+        profile: dict | None = None,
     ) -> dict:
 
-        if not authorization or not authorization.startswith("Bearer "):
-            return {"reply": "Please provide a valid Bearer token."}
+        if (
+            not authorization
+            or not authorization.startswith("Bearer ")
+        ):
+            return {
+                "reply": "Please provide a valid Bearer token."
+            }
 
         if not message or not message.strip():
-            return {"reply": "What would you like to order?"}
+            return {
+                "reply": "What would you like to order?"
+            }
 
         text = message.strip()
         lower = text.lower()
@@ -314,14 +439,14 @@ class TwiggyAgent:
                         text,
                         lower,
                         authorization,
-                        profile or {}
+                        profile or {},
                     )
 
         except Exception as exc:
             print(
                 f"[agent] MCP connection/processing failed: "
                 f"{type(exc).__name__}: {exc}",
-                flush=True
+                flush=True,
             )
 
             return {
@@ -337,7 +462,7 @@ class TwiggyAgent:
         message: str,
         lower: str,
         authorization: str,
-        profile: dict | None = None
+        profile: dict | None = None,
     ) -> dict:
 
         profile = profile or {}
@@ -356,12 +481,16 @@ class TwiggyAgent:
                 "preferred_eta": None,
                 "preferred_city": None,
                 "preferred_spice": None,
-                "restaurant_choices": []
-            }
+                "restaurant_choices": [],
+            },
         )
 
         profile_city = profile.get("city")
-        profile_diet = _normalise_diet(profile.get("diet"))
+
+        profile_diet = _normalise_diet(
+            profile.get("diet")
+        )
+
         profile_budget = profile.get("budget", 0) or 0
 
         if profile_city and not state.get("preferred_city"):
@@ -369,65 +498,38 @@ class TwiggyAgent:
 
         pending = _pending_orders.get(authorization)
 
-        # 1. Pending order confirmation.
+        # -------------------------------------------------------------------
+        # 1. Pending order confirmation
+        # -------------------------------------------------------------------
 
         if pending:
 
-            if pending.get("awaiting_high_value"):
-
-                if _is_yes(message):
-                    result = await self.call_tool(
-                        session,
-                        "place_order",
-                        {
-                            "authorization": authorization,
-                            "confirmation_id": pending["confirmation_id"],
-                            "confirm_high_value": True
-                        }
-                    )
-
-                    if "error" not in result:
-                        _pending_orders.pop(authorization, None)
-
-                    return {
-                        "reply": "Order placement result.",
-                        "result": result
-                    }
-
-                if _is_no(message):
-                    _pending_orders.pop(authorization, None)
-                    return {
-                        "reply": "Checkout cancelled. Nothing was placed."
-                    }
+            if _is_no(message):
+                _pending_orders.pop(authorization, None)
 
                 return {
                     "reply": (
-                        "Your order exceeds ₹2,000. "
-                        "Please explicitly confirm whether you want "
-                        "to proceed."
+                        "Checkout cancelled. Nothing was placed."
                     )
                 }
 
-            if _is_yes(message):
+            if not _is_yes(message):
+                return {
+                    "reply": (
+                        "You have an order awaiting confirmation. "
+                        "Please reply yes to approve or no to cancel."
+                    )
+                }
 
-                if pending.get("requires_high_value"):
-                    pending["awaiting_high_value"] = True
-
-                    return {
-                        "reply": (
-                            "This order exceeds ₹2,000. "
-                            "Do you explicitly approve the additional "
-                            "high-value confirmation?"
-                        )
-                    }
-
+            if pending.get("awaiting_high_value"):
                 result = await self.call_tool(
                     session,
                     "place_order",
                     {
                         "authorization": authorization,
-                        "confirmation_id": pending["confirmation_id"]
-                    }
+                        "confirmation_id": pending["confirmation_id"],
+                        "confirm_high_value": True,
+                    },
                 )
 
                 if "error" not in result:
@@ -435,71 +537,105 @@ class TwiggyAgent:
 
                 return {
                     "reply": "Order placement result.",
-                    "result": result
+                    "result": result,
                 }
 
-            if _is_no(message):
-                _pending_orders.pop(authorization, None)
+            if pending.get("requires_high_value"):
+                pending["awaiting_high_value"] = True
+
                 return {
-                    "reply": "Checkout cancelled. Nothing was placed."
+                    "reply": (
+                        "This order exceeds ₹2,000. "
+                        "Do you explicitly approve the additional "
+                        "high-value confirmation?"
+                    )
                 }
+
+            result = await self.call_tool(
+                session,
+                "place_order",
+                {
+                    "authorization": authorization,
+                    "confirmation_id": pending["confirmation_id"],
+                },
+            )
+
+            if "error" not in result:
+                _pending_orders.pop(authorization, None)
 
             return {
-                "reply": (
-                    "You have an order awaiting confirmation. "
-                    "Please reply yes to approve or no to cancel."
-                )
+                "reply": "Order placement result.",
+                "result": result,
             }
 
-        # 2. Vague food requests.
+        # -------------------------------------------------------------------
+        # 2. Vague food requests
+        # -------------------------------------------------------------------
 
         if any(phrase in lower for phrase in [
-            "something nice", "anything good",
-            "surprise me", "recommend something",
-            "suggest something", "something tasty"
+            "something nice",
+            "anything good",
+            "surprise me",
+            "recommend something",
+            "suggest something",
+            "something tasty",
         ]):
 
             state["pending_clarification"] = "food_preference"
 
             return {
                 "reply": (
-                    "I'd be happy to help! What kind of food do you prefer? "
-                    "For example, Indian, Chinese, vegetarian or "
-                    "non-vegetarian. You can also mention your budget."
+                    "I'd be happy to help! What kind of food "
+                    "do you prefer? For example, Indian, Chinese, "
+                    "vegetarian or non-vegetarian. You can also "
+                    "mention your budget."
                 )
             }
 
-        # 3. Food preference conversation.
+        # -------------------------------------------------------------------
+        # 3. Restaurant search and food preferences
+        # -------------------------------------------------------------------
+
+        cuisine = _extract_cuisine(message)
+        budget = _extract_budget(message)
+        eta = _extract_eta(message)
+        city = _extract_city(message)
+        spice = _extract_spice(message)
+        requested_diet = _extract_diet(message)
+
+        explicit_search = (
+            "menu" not in lower
+            and any(word in lower for word in [
+                "restaurant",
+                "restaurants",
+                "food places",
+                "find food",
+                "search food",
+                "find me food",
+            ])
+        )
 
         has_food_preference = (
-            state.get("pending_clarification") == "food_preference"
+            state.get("pending_clarification")
+            == "food_preference"
             or (
-                any(word in lower for word in [
-                    "vegetarian", "non-vegetarian",
-                    "non veg", "nonveg", "veg"
-                ])
+                requested_diet is not None
                 and (
-                    _extract_cuisine(message) is not None
-                    or _extract_budget(message) is not None
-                    or _extract_eta(message) is not None
+                    cuisine is not None
+                    or budget is not None
+                    or eta is not None
                 )
             )
             or (
-                _extract_spice(message) is not None
+                spice is not None
                 and (
-                    _extract_budget(message) is not None
-                    or _extract_eta(message) is not None
+                    budget is not None
+                    or eta is not None
                 )
             )
         )
 
-        if has_food_preference:
-
-            cuisine = _extract_cuisine(message)
-            budget = _extract_budget(message)
-            eta = _extract_eta(message)
-            city = _extract_city(message)
-            spice = _extract_spice(message)
+        if explicit_search or has_food_preference:
 
             if cuisine:
                 state["preferred_cuisine"] = cuisine
@@ -516,45 +652,31 @@ class TwiggyAgent:
             if spice is not None:
                 state["preferred_spice"] = spice
 
-            if re.search(r"\bnon[- ]?veg\b", lower):
-                state["preferred_veg_type"] = "nonveg"
-            elif re.search(r"\bjain\b", lower):
-                state["preferred_veg_type"] = "jain"
-            elif re.search(r"\beggetarian\b", lower):
-                state["preferred_veg_type"] = "eggetarian"
-            elif re.search(r"\b(?:veg|vegetarian)\b", lower):
-                state["preferred_veg_type"] = "veg"
+            if requested_diet:
+                state["preferred_veg_type"] = requested_diet
 
             effective_diet = (
                 state.get("preferred_veg_type")
                 or profile_diet
             )
 
-            effective_budget = state.get("preferred_budget")
-
-            if effective_budget is None and profile_budget > 0:
-                effective_budget = profile_budget
+            effective_budget = state.get(
+                "preferred_budget"
+            )
 
             if (
-                not state.get("preferred_cuisine")
-                and not effective_diet
-                and effective_budget is None
-                and state.get("preferred_spice") is None
+                effective_budget is None
+                and profile_budget > 0
             ):
-                state["pending_clarification"] = "food_preference"
-
-                return {
-                    "reply": (
-                        "Which cuisine would you prefer? "
-                        "For example, Indian, Chinese or Italian."
-                    )
-                }
+                effective_budget = profile_budget
 
             search_city = (
                 state.get("preferred_city")
                 or profile_city
-                or _extract_city(message)
             )
+
+            # Strict pure vegetarian restaurant search.
+            veg_only = effective_diet in {"veg", "jain"}
 
             result = await self.call_tool(
                 session,
@@ -562,26 +684,37 @@ class TwiggyAgent:
                 {
                     "city": search_city,
                     "cuisine": state.get("preferred_cuisine"),
-                    "veg_only": effective_diet in {
-                        "veg", "jain", "eggetarian"
-                    },
-                    "max_eta": state.get("preferred_eta")
-                }
+                    "veg_only": veg_only,
+                    "max_eta": state.get("preferred_eta"),
+                    "max_dish_price": effective_budget,
+                },
             )
 
             if "error" in result:
                 return {
-                    "reply": "Unable to search restaurants right now.",
-                    "result": result
+                    "reply": (
+                        "Unable to search restaurants right now."
+                    ),
+                    "result": result,
                 }
 
             restaurants = result.get("restaurants", [])
+
+            if not isinstance(restaurants, list):
+                restaurants = []
+
+            restaurants = [
+                _safe_restaurant(restaurant)
+                for restaurant in restaurants
+                if isinstance(restaurant, dict)
+            ]
 
             requested_eta = state.get("preferred_eta")
 
             if requested_eta is not None:
                 restaurants = [
-                    restaurant for restaurant in restaurants
+                    restaurant
+                    for restaurant in restaurants
                     if restaurant.get("eta_minutes") is not None
                     and restaurant.get("eta_minutes") <= requested_eta
                 ]
@@ -589,77 +722,91 @@ class TwiggyAgent:
             restaurants = restaurants[:10]
 
             state["restaurant_choices"] = restaurants
+            state["dish_choices"] = []
+
             state["pending_clarification"] = (
-                "restaurant_selection" if restaurants else None
+                "restaurant_selection"
+                if restaurants
+                else None
             )
 
             if not restaurants:
                 return {
                     "reply": (
                         "I couldn't find matching restaurants. "
-                        "Would you like to try another cuisine or "
-                        "increase your delivery time?"
+                        "Would you like to try another cuisine, "
+                        "increase your budget or increase your "
+                        "delivery time?"
                     ),
-                    "result": {"restaurants": []}
+                    "result": {
+                        "restaurants": [],
+                        "count": 0,
+                    },
                 }
-
-            cuisine_label = state.get("preferred_cuisine")
-            description = f"{cuisine_label} " if cuisine_label else ""
 
             return {
                 "reply": (
-                    f"Here are the {description}restaurants matching "
-                    "your preferences. Please select one by number "
+                    "Here are the restaurants matching your "
+                    "preferences. Please select one by number "
                     "or restaurant ID."
                 ),
                 "result": {
                     "restaurants": [
                         {
                             "option": index + 1,
-                            "id": restaurant.get("id"),
-                            "name": restaurant.get("name"),
-                            "cuisine": restaurant.get("cuisine"),
-                            "rating": restaurant.get("rating"),
-                            "eta_minutes": restaurant.get("eta_minutes")
+                            **restaurant,
                         }
-                        for index, restaurant in enumerate(restaurants)
-                    ]
-                }
+                        for index, restaurant in enumerate(
+                            restaurants
+                        )
+                    ],
+                    "count": len(restaurants),
+                },
             }
 
-        # 4. Restaurant selection.
+        # -------------------------------------------------------------------
+        # 4. Restaurant selection
+        # -------------------------------------------------------------------
 
         if state.get("restaurant_choices"):
 
             restaurant_match = re.search(
-                r"\bR\d+\b", message, re.IGNORECASE
+                r"\bR\d+\b",
+                message,
+                re.IGNORECASE,
             )
 
             number_match = re.fullmatch(
                 r"\s*(?:option\s*)?([1-9]\d*)\s*",
-                lower
+                lower,
             )
 
             selected_restaurant = None
             choices = state["restaurant_choices"]
 
             if restaurant_match:
-                restaurant_id = restaurant_match.group().upper()
+                restaurant_id = (
+                    restaurant_match.group().upper()
+                )
 
                 selected_restaurant = next(
                     (
-                        restaurant for restaurant in choices
-                        if restaurant.get("id", "").upper()
-                        == restaurant_id
+                        restaurant
+                        for restaurant in choices
+                        if str(
+                            restaurant.get("id", "")
+                        ).upper() == restaurant_id
                     ),
-                    None
+                    None,
                 )
 
             elif number_match:
                 number = int(number_match.group(1))
 
                 if 1 <= number <= len(choices):
-                    selected_restaurant = choices[number - 1]
+                    selected_restaurant = choices[
+                        number - 1
+                    ]
 
             if selected_restaurant:
 
@@ -667,6 +814,7 @@ class TwiggyAgent:
 
                 state["restaurant_id"] = restaurant_id
                 state["restaurant_choices"] = []
+                state["dish_choices"] = []
                 state["pending_clarification"] = None
 
                 effective_diet = (
@@ -674,9 +822,14 @@ class TwiggyAgent:
                     or profile_diet
                 )
 
-                effective_budget = state.get("preferred_budget")
+                effective_budget = state.get(
+                    "preferred_budget"
+                )
 
-                if effective_budget is None and profile_budget > 0:
+                if (
+                    effective_budget is None
+                    and profile_budget > 0
+                ):
                     effective_budget = profile_budget
 
                 result = await self.call_tool(
@@ -686,31 +839,41 @@ class TwiggyAgent:
                         "restaurant_id": restaurant_id,
                         "veg_type": (
                             "veg"
-                            if effective_diet in {
-                                "veg", "jain", "eggetarian"
-                            }
+                            if effective_diet in {"veg", "jain"}
                             else None
                         ),
                         "jain_only": effective_diet == "jain",
                         "max_price": effective_budget,
-                        "max_spice": None
-                    }
+                        "max_spice": None,
+                    },
                 )
+
+                if "error" in result:
+                    return {
+                        "reply": "Unable to retrieve the menu.",
+                        "result": result,
+                    }
 
                 result = _filter_menu_result(
                     result,
                     profile,
                     diet=effective_diet,
                     budget=effective_budget,
-                    min_spice=state.get("preferred_spice")
+                    min_spice=state.get("preferred_spice"),
                 )
+
+                dishes = result.get("dishes", [])
+
+                state["dish_choices"] = dishes
+                state["last_quantity"] = 1
 
                 return {
                     "reply": (
                         f"Here is the menu for "
-                        f"{selected_restaurant.get('name', restaurant_id)}."
+                        f"{selected_restaurant.get('name', restaurant_id)}. "
+                        "You can select a dish by number."
                     ),
-                    "result": result
+                    "result": result,
                 }
 
             if number_match or restaurant_match:
@@ -721,13 +884,15 @@ class TwiggyAgent:
                     )
                 }
 
-        # 5. Numbered dish selection.
+        # -------------------------------------------------------------------
+        # 5. Numbered dish selection
+        # -------------------------------------------------------------------
 
-        if state["dish_choices"]:
+        if state.get("dish_choices"):
 
             choice_match = re.fullmatch(
                 r"\s*(?:option\s*)?([1-9]\d*)\s*",
-                lower
+                lower,
             )
 
             if choice_match:
@@ -736,7 +901,10 @@ class TwiggyAgent:
 
                 if 1 <= choice_number <= len(choices):
                     dish = choices[choice_number - 1]
-                    quantity = state.get("last_quantity", 1) or 1
+
+                    quantity = (
+                        state.get("last_quantity", 1) or 1
+                    )
 
                     result = await self.call_tool(
                         session,
@@ -744,8 +912,8 @@ class TwiggyAgent:
                         {
                             "dish_id": dish["id"],
                             "quantity": quantity,
-                            "authorization": authorization
-                        }
+                            "authorization": authorization,
+                        },
                     )
 
                     if "error" not in result:
@@ -755,9 +923,10 @@ class TwiggyAgent:
 
                     return {
                         "reply": (
-                            f"Cart update for {quantity}x {dish['name']}."
+                            f"Cart update for {quantity}x "
+                            f"{dish['name']}."
                         ),
-                        "result": result
+                        "result": result,
                     }
 
                 return {
@@ -767,21 +936,33 @@ class TwiggyAgent:
                     )
                 }
 
-        # 6. Quantity changes.
+        # -------------------------------------------------------------------
+        # 6. Quantity changes
+        # -------------------------------------------------------------------
 
         if state.get("last_dish") and any(
             phrase in lower for phrase in [
-                "make it two", "make it 2",
-                "make that two", "make that 2",
-                "change it to two", "change it to 2",
-                "add another one", "add one more", "another one"
+                "make it two",
+                "make it 2",
+                "make that two",
+                "make that 2",
+                "change it to two",
+                "change it to 2",
+                "add another one",
+                "add one more",
+                "another one",
             ]
         ):
 
             dish = state["last_dish"]
-            previous_quantity = state.get("last_quantity", 1)
 
-            requested_match = re.search(r"\b(?:two|2)\b", lower)
+            previous_quantity = state.get(
+                "last_quantity", 1
+            )
+
+            requested_match = re.search(
+                r"\b(?:two|2)\b", lower
+            )
 
             if requested_match:
                 new_quantity = 2
@@ -802,7 +983,9 @@ class TwiggyAgent:
 
             if new_quantity > 20:
                 return {
-                    "reply": "Quantity must be between 1 and 20."
+                    "reply": (
+                        "Quantity must be between 1 and 20."
+                    )
                 }
 
             result = await self.call_tool(
@@ -811,8 +994,8 @@ class TwiggyAgent:
                 {
                     "dish_id": dish["id"],
                     "quantity": additional_quantity,
-                    "authorization": authorization
-                }
+                    "authorization": authorization,
+                },
             )
 
             if "error" not in result:
@@ -823,65 +1006,19 @@ class TwiggyAgent:
                     f"Updated your quantity of {dish['name']} "
                     f"to {new_quantity}."
                 ),
-                "result": result
+                "result": result,
             }
 
-        # 7. Explicit restaurant search.
-
-        if "menu" not in lower and any(
-            word in lower for word in [
-                "restaurant", "restaurants",
-                "food places", "find food", "search food"
-            ]
-        ):
-
-            city = (
-                _extract_city(message)
-                or state.get("preferred_city")
-                or profile_city
-            )
-
-            veg_only = (
-                profile_diet in {"veg", "jain", "eggetarian"}
-                or any(
-                    word in lower
-                    for word in ["vegetarian", "veg only"]
-                )
-            )
-
-            result = await self.call_tool(
-                session,
-                "search_restaurants",
-                {
-                    "city": city,
-                    "veg_only": veg_only
-                }
-            )
-
-            if "error" not in result:
-                state["restaurant_choices"] = result.get(
-                    "restaurants", []
-                )
-                state["pending_clarification"] = (
-                    "restaurant_selection"
-                    if state["restaurant_choices"] else None
-                )
-
-            return {
-                "reply": (
-                    "Here are restaurants offering vegetarian options."
-                    if veg_only
-                    else "Here are the matching restaurants."
-                ),
-                "result": result
-            }
-
-        # 8. Get menu.
+        # -------------------------------------------------------------------
+        # 7. Get menu
+        # -------------------------------------------------------------------
 
         if "menu" in lower:
 
             restaurant_match = re.search(
-                r"\bR\d+\b", message, re.IGNORECASE
+                r"\bR\d+\b",
+                message,
+                re.IGNORECASE,
             )
 
             restaurant_id = (
@@ -901,41 +1038,32 @@ class TwiggyAgent:
                 }
 
             state["restaurant_id"] = restaurant_id
-
-            jain_only = (
-                bool(re.search(r"\bjain\b", lower))
-                or profile_diet == "jain"
-            )
-
-            explicit_diet = None
-
-            if re.search(r"\bnon[- ]?veg\b", lower):
-                explicit_diet = "nonveg"
-            elif re.search(r"\beggetarian\b", lower):
-                explicit_diet = "eggetarian"
-            elif jain_only:
-                explicit_diet = "jain"
-            elif re.search(r"\b(?:veg|vegetarian)\b", lower):
-                explicit_diet = "veg"
+            state["restaurant_choices"] = []
 
             effective_diet = (
-                explicit_diet
+                requested_diet
                 or state.get("preferred_veg_type")
                 or profile_diet
             )
 
-            budget = _extract_budget(message)
+            effective_budget = budget
 
-            if budget is None:
-                budget = state.get("preferred_budget")
+            if effective_budget is None:
+                effective_budget = state.get(
+                    "preferred_budget"
+                )
 
-            if budget is None and profile_budget > 0:
-                budget = profile_budget
+            if (
+                effective_budget is None
+                and profile_budget > 0
+            ):
+                effective_budget = profile_budget
 
-            spice = _extract_spice(message)
-
-            if spice is None:
-                spice = state.get("preferred_spice")
+            effective_spice = (
+                spice
+                if spice is not None
+                else state.get("preferred_spice")
+            )
 
             result = await self.call_tool(
                 session,
@@ -944,58 +1072,84 @@ class TwiggyAgent:
                     "restaurant_id": restaurant_id,
                     "veg_type": (
                         "veg"
-                        if effective_diet in {
-                            "veg", "jain", "eggetarian"
-                        }
+                        if effective_diet in {"veg", "jain"}
                         else None
                     ),
                     "jain_only": effective_diet == "jain",
-                    "max_price": budget,
-                    "max_spice": None
-                }
+                    "max_price": effective_budget,
+                    "max_spice": None,
+                },
             )
+
+            if "error" in result:
+                return {
+                    "reply": "Unable to retrieve the menu.",
+                    "result": result,
+                }
 
             result = _filter_menu_result(
                 result,
                 profile,
                 diet=effective_diet,
-                budget=budget,
-                min_spice=spice
+                budget=effective_budget,
+                min_spice=effective_spice,
             )
 
+            state["dish_choices"] = result.get(
+                "dishes", []
+            )
+
+            state["last_quantity"] = 1
+            state["pending_clarification"] = None
+
             return {
-                "reply": "Here is the menu.",
-                "result": result
+                "reply": (
+                    "Here is the menu. You can select a dish "
+                    "by number or dish ID."
+                ),
+                "result": result,
             }
 
-        # 9. Add dish using dish ID.
+        # -------------------------------------------------------------------
+        # 8. Add dish using dish ID
+        # -------------------------------------------------------------------
 
         if (
             any(word in lower for word in ["add", "cart"])
-            and re.search(r"\bD\d+\b", message, re.IGNORECASE)
+            and re.search(
+                r"\bD\d+\b", message, re.IGNORECASE
+            )
         ):
 
             dish_match = re.search(
-                r"\bD\d+\b", message, re.IGNORECASE
+                r"\bD\d+\b",
+                message,
+                re.IGNORECASE,
             )
 
             message_without_dish = re.sub(
-                r"\bD\d+\b", "", lower, flags=re.IGNORECASE
+                r"\bD\d+\b",
+                "",
+                lower,
+                flags=re.IGNORECASE,
             )
 
             quantity_match = re.search(
-                r"\b(\d+)\s*(?:x|pieces|piece|plates|plate)?\b",
-                message_without_dish
+                r"\b(\d+)\s*(?:x|pieces?|plates?)?\b",
+                message_without_dish,
             )
 
             quantity = (
                 int(quantity_match.group(1))
-                if quantity_match else 1
+                if quantity_match
+                else 1
             )
 
             if not 1 <= quantity <= 20:
                 return {
-                    "reply": "Quantity must be between 1 and 20."
+                    "reply": (
+                        "Quantity must be between 1 and 20."
+                    )
                 }
 
             dish_id = dish_match.group().upper()
@@ -1006,38 +1160,53 @@ class TwiggyAgent:
                 {
                     "dish_id": dish_id,
                     "quantity": quantity,
-                    "authorization": authorization
-                }
+                    "authorization": authorization,
+                },
             )
 
             if "error" not in result:
                 state["last_quantity"] = quantity
+
                 state["last_dish"] = {
                     "id": dish_id,
-                    "name": dish_id
+                    "name": dish_id,
                 }
+
+                state["dish_choices"] = []
 
             return {
                 "reply": "Cart update result.",
-                "result": result
+                "result": result,
             }
 
-        # 10. Add dish by name.
+        # -------------------------------------------------------------------
+        # 9. Add dish by name
+        # -------------------------------------------------------------------
 
         if (
             any(word in lower for word in [
                 "add", "order", "get", "want"
             ])
-            and not re.search(r"\bD\d+\b", message, re.IGNORECASE)
+            and not re.search(
+                r"\bD\d+\b", message, re.IGNORECASE
+            )
             and not any(word in lower for word in [
-                "preview", "track", "cancel",
-                "restaurant", "menu", "cart",
-                "checkout", "summary", "review"
+                "preview",
+                "track",
+                "cancel",
+                "restaurant",
+                "menu",
+                "cart",
+                "checkout",
+                "summary",
+                "review",
             ])
         ):
 
             restaurant_match = re.search(
-                r"\bR\d+\b", message, re.IGNORECASE
+                r"\bR\d+\b",
+                message,
+                re.IGNORECASE,
             )
 
             restaurant_id = (
@@ -1059,48 +1228,60 @@ class TwiggyAgent:
             state["restaurant_id"] = restaurant_id
 
             quantity_match = re.search(
-                r"\b(\d+)\s*(?:x|plates?|pieces?)?\b", lower
+                r"\b(\d+)\s*(?:x|plates?|pieces?)?\b",
+                lower,
             )
 
             quantity = (
                 int(quantity_match.group(1))
-                if quantity_match else 1
+                if quantity_match
+                else 1
             )
 
             if not 1 <= quantity <= 20:
                 return {
-                    "reply": "Quantity must be between 1 and 20."
+                    "reply": (
+                        "Quantity must be between 1 and 20."
+                    )
                 }
 
-            dish_query = lower
-
             dish_query = re.sub(
-                r"\bR\d+\b", "", dish_query, flags=re.IGNORECASE
+                r"\bR\d+\b",
+                "",
+                lower,
+                flags=re.IGNORECASE,
             )
-            dish_query = re.sub(r"\b\d+\b", "", dish_query)
 
             dish_query = re.sub(
-                r"\b(?:add|order|from|for|please|want|i|get|me|x|"
-                r"plates?|pieces?)\b",
+                r"\b\d+\b", "", dish_query
+            )
+
+            dish_query = re.sub(
+                r"\b(?:add|order|from|for|please|want|i|get|"
+                r"me|x|plates?|pieces?)\b",
                 " ",
-                dish_query
+                dish_query,
             )
 
-            dish_query = " ".join(dish_query.split())
+            dish_query = " ".join(
+                dish_query.split()
+            )
 
             if not dish_query:
-                return {"reply": "Which dish would you like?"}
+                return {
+                    "reply": "Which dish would you like?"
+                }
 
             menu = await self.call_tool(
                 session,
                 "get_menu",
-                {"restaurant_id": restaurant_id}
+                {"restaurant_id": restaurant_id},
             )
 
             if "error" in menu:
                 return {
                     "reply": "Unable to retrieve the menu.",
-                    "result": menu
+                    "result": menu,
                 }
 
             effective_diet = (
@@ -1108,9 +1289,14 @@ class TwiggyAgent:
                 or profile_diet
             )
 
-            effective_budget = state.get("preferred_budget")
+            effective_budget = state.get(
+                "preferred_budget"
+            )
 
-            if effective_budget is None and profile_budget > 0:
+            if (
+                effective_budget is None
+                and profile_budget > 0
+            ):
                 effective_budget = profile_budget
 
             menu = _filter_menu_result(
@@ -1118,22 +1304,26 @@ class TwiggyAgent:
                 profile,
                 diet=effective_diet,
                 budget=effective_budget,
-                min_spice=state.get("preferred_spice")
+                min_spice=state.get("preferred_spice"),
             )
 
             dishes = menu.get("dishes", [])
 
             matches = [
-                dish for dish in dishes
-                if dish_query in dish.get("name", "").lower()
+                dish
+                for dish in dishes
+                if dish_query in str(
+                    dish.get("name", "")
+                ).lower()
             ]
 
             if not matches:
                 return {
                     "reply": (
-                        f"I couldn't find '{dish_query}' among the "
-                        "dishes matching your current preferences. "
-                        "Please check the dish name or preferences."
+                        f"I couldn't find '{dish_query}' among "
+                        "the dishes matching your current "
+                        "preferences. Please check the dish "
+                        "name or preferences."
                     )
                 }
 
@@ -1151,10 +1341,10 @@ class TwiggyAgent:
                             "option": index + 1,
                             "id": dish["id"],
                             "name": dish["name"],
-                            "price": dish["price"]
+                            "price": dish["price"],
                         }
                         for index, dish in enumerate(matches)
-                    ]
+                    ],
                 }
 
             dish = matches[0]
@@ -1165,75 +1355,94 @@ class TwiggyAgent:
                 {
                     "dish_id": dish["id"],
                     "quantity": quantity,
-                    "authorization": authorization
-                }
+                    "authorization": authorization,
+                },
             )
 
             if "error" not in result:
                 state["last_dish"] = dish
                 state["last_quantity"] = quantity
+                state["dish_choices"] = []
 
             return {
-                "reply": f"Cart update for {quantity}x {dish['name']}.",
-                "result": result
+                "reply": (
+                    f"Cart update for {quantity}x "
+                    f"{dish['name']}."
+                ),
+                "result": result,
             }
 
-        # 11. View cart.
+        # -------------------------------------------------------------------
+        # 10. View cart
+        # -------------------------------------------------------------------
 
         if any(phrase in lower for phrase in [
-            "view cart", "show cart",
-            "my cart", "check cart", "cart items"
+            "view cart",
+            "show cart",
+            "my cart",
+            "check cart",
+            "cart items",
         ]):
 
             result = await self.call_tool(
                 session,
                 "view_cart",
-                {"authorization": authorization}
+                {"authorization": authorization},
             )
 
             return {
                 "reply": "Here is your cart.",
-                "result": result
+                "result": result,
             }
 
-        # 12. Preview order.
+        # -------------------------------------------------------------------
+        # 11. Preview order
+        # -------------------------------------------------------------------
 
         if any(phrase in lower for phrase in [
-            "preview my order", "preview order",
-            "preview", "checkout", "place order",
-            "order summary", "review order"
+            "preview my order",
+            "preview order",
+            "preview",
+            "checkout",
+            "place order",
+            "order summary",
+            "review order",
         ]):
 
             result = await self.call_tool(
                 session,
                 "preview_order",
-                {"authorization": authorization}
+                {"authorization": authorization},
             )
 
             if "error" in result:
                 return {
                     "reply": "Unable to preview your order.",
-                    "result": result
+                    "result": result,
                 }
 
-            confirmation_id = result.get("confirmation_id")
+            confirmation_id = result.get(
+                "confirmation_id"
+            )
 
             if not confirmation_id:
                 return {
                     "reply": (
-                        "Order preview did not return a confirmation ID."
+                        "Order preview did not return "
+                        "a confirmation ID."
                     ),
-                    "result": result
+                    "result": result,
                 }
 
             requires_high_value = result.get(
-                "requires_extra_confirmation", False
+                "requires_extra_confirmation",
+                False,
             )
 
             _pending_orders[authorization] = {
                 "confirmation_id": confirmation_id,
                 "requires_high_value": requires_high_value,
-                "awaiting_high_value": False
+                "awaiting_high_value": False,
             }
 
             return {
@@ -1241,41 +1450,53 @@ class TwiggyAgent:
                     "Please review your order. "
                     "Reply yes to approve or no to cancel."
                 ),
-                "result": result
+                "result": result,
             }
 
-        # 13. Track order.
+        # -------------------------------------------------------------------
+        # 12. Track order
+        # -------------------------------------------------------------------
 
         if "track" in lower:
 
-            order_match = re.search(r"\b\d+\b", message)
+            order_match = re.search(
+                r"\b\d+\b", message
+            )
 
             if not order_match:
-                return {"reply": "Please provide your order ID."}
+                return {
+                    "reply": "Please provide your order ID."
+                }
 
             result = await self.call_tool(
                 session,
                 "track_order",
                 {
                     "order_id": int(order_match.group()),
-                    "authorization": authorization
-                }
+                    "authorization": authorization,
+                },
             )
 
             return {
                 "reply": "Here is your order status.",
-                "result": result
+                "result": result,
             }
 
-        # 14. Cancel order.
+        # -------------------------------------------------------------------
+        # 13. Cancel order
+        # -------------------------------------------------------------------
 
         if "cancel" in lower:
 
-            order_match = re.search(r"\b\d+\b", message)
+            order_match = re.search(
+                r"\b\d+\b", message
+            )
 
             if not order_match:
                 return {
-                    "reply": "Please provide your order ID to cancel."
+                    "reply": (
+                        "Please provide your order ID to cancel."
+                    )
                 }
 
             result = await self.call_tool(
@@ -1283,16 +1504,18 @@ class TwiggyAgent:
                 "cancel_order",
                 {
                     "order_id": int(order_match.group()),
-                    "authorization": authorization
-                }
+                    "authorization": authorization,
+                },
             )
 
             return {
                 "reply": "Cancellation result.",
-                "result": result
+                "result": result,
             }
 
-        # 15. General response.
+        # -------------------------------------------------------------------
+        # 14. General response
+        # -------------------------------------------------------------------
 
         return {
             "reply": (
@@ -1303,5 +1526,9 @@ class TwiggyAgent:
             )
         }
 
+
+# ---------------------------------------------------------------------------
+# Global agent instance
+# ---------------------------------------------------------------------------
 
 agent = TwiggyAgent()

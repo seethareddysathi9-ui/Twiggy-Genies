@@ -2,10 +2,6 @@
 mcp_server.py — Twiggy Genie MCP server.
 
 Exposes 8 tools over Streamable HTTP at /mcp.
-
-Authentication:
-  Every user-specific tool accepts an authorization string
-  containing a Bearer token.
 """
 
 from typing import Optional
@@ -80,7 +76,7 @@ mcp_server = MCPServer("twiggy-genie")
     description=(
         "Search for restaurants. Optionally filter by city, cuisine, name, "
         "minimum rating, maximum price band, vegetarian-only, "
-        "and maximum delivery ETA."
+        "maximum dish price, and maximum delivery ETA."
     ),
 )
 async def search_restaurants(
@@ -93,6 +89,7 @@ async def search_restaurants(
     max_eta: Optional[int] = None,
     user_lat: Optional[float] = None,
     user_lng: Optional[float] = None,
+    max_dish_price: Optional[int] = None,
 ) -> dict:
 
     db = SessionLocal()
@@ -101,35 +98,84 @@ async def search_restaurants(
         q = db.query(Restaurant)
 
         if city:
-            q = q.filter(Restaurant.city.ilike(f"%{city}%"))
+            q = q.filter(
+                Restaurant.city.ilike(f"%{city}%")
+            )
 
         if cuisine:
-            q = q.filter(Restaurant.cuisine.ilike(f"%{cuisine}%"))
+            q = q.filter(
+                Restaurant.cuisine.ilike(f"%{cuisine}%")
+            )
 
         if name:
-            q = q.filter(Restaurant.name.ilike(f"%{name}%"))
+            q = q.filter(
+                Restaurant.name.ilike(f"%{name}%")
+            )
 
         if min_rating is not None:
-            q = q.filter(Restaurant.rating >= min_rating)
+            q = q.filter(
+                Restaurant.rating >= min_rating
+            )
 
         if max_price_band is not None:
-            q = q.filter(Restaurant.price_band <= max_price_band)
+            q = q.filter(
+                Restaurant.price_band <= max_price_band
+            )
 
         restaurants = q.order_by(
             Restaurant.rating.desc()
         ).all()
 
+        # Strict vegetarian restaurant filtering.
+        # Restaurants must have dishes and must not
+        # contain non-vegetarian or unknown dish types.
         if veg_only:
-            veg_ids = {
-                d.restaurant_id
-                for d in db.query(Dish.restaurant_id)
-                .filter(Dish.veg_type == "veg")
+            all_dish_ids = {
+                row[0]
+                for row in db.query(Dish.restaurant_id)
+                .distinct()
+                .all()
+            }
+
+            non_veg_ids = {
+                row[0]
+                for row in db.query(Dish.restaurant_id)
+                .filter(
+                    (Dish.veg_type != "veg")
+                    | Dish.veg_type.is_(None)
+                )
                 .distinct()
                 .all()
             }
 
             restaurants = [
-                r for r in restaurants if r.id in veg_ids
+                r for r in restaurants
+                if r.id in all_dish_ids
+                and r.id not in non_veg_ids
+            ]
+
+        # Optional dish-level budget filtering.
+        # This checks actual dish prices, not price bands.
+        if max_dish_price is not None:
+            dish_query = db.query(
+                Dish.restaurant_id
+            ).filter(
+                Dish.price <= max_dish_price
+            )
+
+            if veg_only:
+                dish_query = dish_query.filter(
+                    Dish.veg_type == "veg"
+                )
+
+            affordable_ids = {
+                row[0]
+                for row in dish_query.distinct().all()
+            }
+
+            restaurants = [
+                r for r in restaurants
+                if r.id in affordable_ids
             ]
 
         result = []
@@ -155,7 +201,11 @@ async def search_restaurants(
                 )
 
                 eta = compute_eta(
-                    max_prep, r.lat, r.lng, u_lat, u_lng
+                    max_prep,
+                    r.lat,
+                    r.lng,
+                    u_lat,
+                    u_lng,
                 )
 
             if max_eta is not None and eta is not None:
@@ -181,7 +231,8 @@ async def search_restaurants(
     name="get_menu",
     description=(
         "Get the menu for a restaurant by ID. "
-        "Optionally filter by veg_type, jain_only, max_price, max_spice."
+        "Optionally filter by veg_type, jain_only, "
+        "max_price, max_spice."
     ),
 )
 async def get_menu(
@@ -232,8 +283,10 @@ async def get_menu(
 
     finally:
         db.close()
+
+
 # ---------------------------------------------------------------------------
-# 3. add_to_cart — WITH DIETARY AND ALLERGEN GUARDRAILS
+# 3. add_to_cart
 # ---------------------------------------------------------------------------
 
 @mcp_server.tool(
@@ -258,16 +311,19 @@ async def add_to_cart(
 
     try:
         try:
-            user = _get_user_from_token(authorization, db)
+            user = _get_user_from_token(
+                authorization, db
+            )
         except ValueError as e:
             return _error(str(e))
 
         dish = db.get(Dish, dish_id)
 
         if not dish:
-            return _error(f"Dish '{dish_id}' not found")
+            return _error(
+                f"Dish '{dish_id}' not found"
+            )
 
-        # Get dietary preferences from UserProfile.
         profile = user.profile
 
         user_diet = (
@@ -275,7 +331,8 @@ async def add_to_cart(
         )
 
         user_allergens = (
-            profile.get_allergen_list() if profile else []
+            profile.get_allergen_list()
+            if profile else []
         )
 
         # Dietary guardrail
@@ -320,7 +377,8 @@ async def add_to_cart(
 
         if not restaurant.is_open:
             return _error(
-                f"Restaurant '{restaurant.name}' is currently closed"
+                f"Restaurant '{restaurant.name}' "
+                f"is currently closed"
             )
 
         cart = db.query(Cart).filter(
@@ -339,7 +397,8 @@ async def add_to_cart(
             return _error(
                 f"Cart has items from restaurant "
                 f"{cart.restaurant_id}. "
-                "Clear the cart before adding from a different restaurant."
+                "Clear the cart before adding from "
+                "a different restaurant."
             )
 
         if not cart.restaurant_id:
@@ -355,7 +414,8 @@ async def add_to_cart(
 
             if new_qty > 20:
                 return _error(
-                    "Total quantity for this dish would exceed 20"
+                    "Total quantity for this dish "
+                    "would exceed 20"
                 )
 
             existing.quantity = new_qty
@@ -382,7 +442,9 @@ async def add_to_cart(
         )
 
         return {
-            "message": f"Added {quantity}x '{dish.name}' to cart",
+            "message": (
+                f"Added {quantity}x '{dish.name}' to cart"
+            ),
             "cart_items": len(items),
             "subtotal": subtotal,
         }
@@ -408,7 +470,9 @@ async def view_cart(authorization: str) -> dict:
 
     try:
         try:
-            user = _get_user_from_token(authorization, db)
+            user = _get_user_from_token(
+                authorization, db
+            )
         except ValueError as e:
             return _error(str(e))
 
@@ -448,7 +512,9 @@ async def view_cart(authorization: str) -> dict:
         restaurant_name = None
 
         if cart.restaurant_id:
-            r = db.get(Restaurant, cart.restaurant_id)
+            r = db.get(
+                Restaurant, cart.restaurant_id
+            )
             restaurant_name = r.name if r else None
 
         return {
@@ -481,7 +547,9 @@ async def preview_order(authorization: str) -> dict:
 
     try:
         try:
-            user = _get_user_from_token(authorization, db)
+            user = _get_user_from_token(
+                authorization, db
+            )
         except ValueError as e:
             return _error(str(e))
 
@@ -492,6 +560,8 @@ async def preview_order(authorization: str) -> dict:
 
     finally:
         db.close()
+
+
 # ---------------------------------------------------------------------------
 # 6. place_order
 # ---------------------------------------------------------------------------
@@ -499,10 +569,10 @@ async def preview_order(authorization: str) -> dict:
 @mcp_server.tool(
     name="place_order",
     description=(
-        "Place an order only after preview_order returns a valid "
-        "confirmation_id and the user explicitly approves. "
-        "The confirmation must be valid, unused, unexpired, "
-        "and the cart must not have changed."
+        "Place an order only after preview_order returns "
+        "a valid confirmation_id and the user explicitly "
+        "approves. The confirmation must be valid, unused, "
+        "unexpired, and the cart must not have changed."
     ),
 )
 async def place_order(
@@ -516,7 +586,9 @@ async def place_order(
 
     try:
         try:
-            user = _get_user_from_token(authorization, db)
+            user = _get_user_from_token(
+                authorization, db
+            )
         except ValueError as e:
             return _error(str(e))
 
@@ -556,18 +628,23 @@ async def track_order(
 
     try:
         try:
-            user = _get_user_from_token(authorization, db)
+            user = _get_user_from_token(
+                authorization, db
+            )
         except ValueError as e:
             return _error(str(e))
 
         order = db.get(Order, order_id)
 
         if not order:
-            return _error(f"Order #{order_id} not found")
+            return _error(
+                f"Order #{order_id} not found"
+            )
 
         if order.user_id != user.id:
             return _error(
-                "Access denied: this order does not belong to you"
+                "Access denied: this order "
+                "does not belong to you"
             )
 
         restaurant = db.get(
@@ -580,7 +657,9 @@ async def track_order(
                 "dish_name": oi.dish_name,
                 "unit_price": oi.unit_price,
                 "quantity": oi.quantity,
-                "line_total": oi.unit_price * oi.quantity,
+                "line_total": (
+                    oi.unit_price * oi.quantity
+                ),
             }
             for oi in order.items
         ]
@@ -608,8 +687,9 @@ async def track_order(
 @mcp_server.tool(
     name="cancel_order",
     description=(
-        "Cancel an order. Only allowed in PLACED or ACCEPTED status. "
-        "Only the order owner can cancel."
+        "Cancel an order. Only allowed in PLACED "
+        "or ACCEPTED status. Only the order owner "
+        "can cancel."
     ),
 )
 async def cancel_order(
@@ -623,24 +703,31 @@ async def cancel_order(
 
     try:
         try:
-            user = _get_user_from_token(authorization, db)
+            user = _get_user_from_token(
+                authorization, db
+            )
         except ValueError as e:
             return _error(str(e))
 
         order = db.get(Order, order_id)
 
         if not order:
-            return _error(f"Order #{order_id} not found")
+            return _error(
+                f"Order #{order_id} not found"
+            )
 
         if order.user_id != user.id:
             return _error(
-                "Access denied: this order does not belong to you"
+                "Access denied: this order "
+                "does not belong to you"
             )
 
         if order.status not in CANCELLABLE:
             return _error(
-                f"Cannot cancel order in '{order.status}' status. "
-                "Cancellation is only allowed before PREPARING."
+                f"Cannot cancel order in "
+                f"'{order.status}' status. "
+                "Cancellation is only allowed "
+                "before PREPARING."
             )
 
         order.status = "CANCELLED"
@@ -651,8 +738,10 @@ async def cancel_order(
         return {
             "order_id": order.id,
             "status": order.status,
-            "message": f"Order #{order.id} has been cancelled.",
+            "message": (
+                f"Order #{order.id} has been cancelled."
+            ),
         }
 
     finally:
-        db.close()                
+        db.close()
