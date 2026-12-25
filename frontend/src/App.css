@@ -1,0 +1,296 @@
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: "Segoe UI", Arial, sans-serif;
+  background: #f5f7f4;
+  color: #26352b;
+}
+
+.app {
+  min-height: 100vh;
+  padding: 30px 16px;
+}
+
+.header {
+  text-align: center;
+  margin-bottom: 25px;
+}
+
+.header h1 {
+  color: #237a45;
+  font-size: 34px;
+  margin-bottom: 6px;
+}
+
+.header p {
+  color: #68756b;
+  margin: 0;
+}
+
+.chat-container {
+  max-width: 850px;
+  margin: auto;
+  background: white;
+  border-radius: 18px;
+  padding: 24px;
+  box-shadow: 0 5px 25px rgba(0, 0, 0, 0.06);
+}
+
+.welcome {
+  text-align: center;
+  padding: 12px 10px 22px;
+  border-bottom: 1px solid #e8eee8;
+}
+
+.welcome h2 {
+  color: #286b40;
+  margin-bottom: 8px;
+}
+
+.welcome p {
+  color: #68756b;
+}
+
+.connection-status {
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #d99b32;
+}
+
+.status-dot.online {
+  background: #28a65b;
+}
+
+.messages {
+  min-height: 300px;
+  max-height: 500px;
+  overflow-y: auto;
+  padding: 20px 5px;
+}
+
+.user-message,
+.bot-message {
+  padding: 14px 17px;
+  border-radius: 14px;
+  margin: 12px 0;
+  max-width: 88%;
+  overflow-wrap: anywhere;
+}
+
+.user-message {
+  background: #e3f2e7;
+  margin-left: auto;
+  border-bottom-right-radius: 4px;
+}
+
+.bot-message {
+  background: #f0f4ef;
+  margin-right: auto;
+  border-bottom-left-radius: 4px;
+}
+
+.user-message strong,
+.bot-message strong {
+  color: #267445;
+  font-size: 14px;
+}
+
+.message-text {
+  margin: 8px 0;
+  line-height: 1.5;
+}
+
+.result-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.result-card {
+  background: white;
+  border: 1px solid #e1e9e1;
+  border-radius: 10px;
+  padding: 12px;
+  min-width: 0;
+}
+
+.result-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.result-field {
+  overflow-wrap: anywhere;
+}
+
+.result-field p {
+  margin: 5px 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.result-field h4 {
+  color: #287346;
+  margin: 8px 0;
+  font-size: 14px;
+}
+
+.result-field strong {
+  color: #405448;
+}
+
+.empty-result {
+  color: #78847b;
+  font-size: 14px;
+}
+
+.input-area {
+  display: flex;
+  gap: 10px;
+  border-top: 1px solid #e8eee8;
+  padding-top: 18px;
+}
+
+.input-area input {
+  flex: 1;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid #d6e0d6;
+  border-radius: 10px;
+  outline: none;
+  font-size: 15px;
+}
+
+.input-area input:focus {
+  border-color: #309254;
+}
+
+.input-area button {
+  padding: 12px 24px;
+  background: #27834a;
+  color: white;
+  border: none;
+  border-radius: 10px;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.input-area button:hover {
+  background: #1e6c3c;
+}
+
+.input-area button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.error {
+  color: #c0392b;
+  margin-bottom: 10px;
+}
+
+@media (max-width: 600px) {
+  .app {
+    padding: 15px 8px;
+  }
+
+  .chat-container {
+    padding: 14px;
+  }
+
+  .header h1 {
+    font-size: 28px;
+  }
+
+  .user-message,
+  .bot-message {
+    max-width: 96%;
+  }
+
+  .input-area button {
+    padding: 12px 16px;
+  }
+}
+
+.dish-card {
+  padding: 14px;
+  background: #ffffff;
+  border: 1px solid #e0e9df;
+  border-radius: 12px;
+  height: 100%;
+}
+
+.dish-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.dish-heading h3 {
+  font-size: 16px;
+  margin: 0;
+  color: #263c2d;
+}
+
+.veg-label,
+.nonveg-label {
+  font-size: 10px;
+  font-weight: bold;
+  padding: 5px 7px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.veg-label {
+  background: #e0f5e6;
+  color: #218044;
+}
+
+.nonveg-label {
+  background: #fce8e8;
+  color: #bd4141;
+}
+
+.dish-price {
+  color: #218044;
+  font-size: 22px;
+  margin: 12px 0;
+}
+
+.dish-info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: #68756b;
+  margin-bottom: 12px;
+}
+
+.dish-details {
+  border-top: 1px solid #edf0ed;
+  padding-top: 8px;
+}
+
+.dish-details p {
+  font-size: 12px;
+  margin: 6px 0;
+  line-height: 1.5;
+}
+
