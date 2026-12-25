@@ -2,9 +2,6 @@
 Twiggy Genie - MCP-connected ordering assistant.
 
 Deterministic conversational assistant using MCP tools.
-Supports food ordering, conversation memory, clarification,
-restaurant discovery, profile-aware recommendations,
-cart operations and order management.
 """
 
 import json
@@ -25,10 +22,6 @@ _pending_orders: dict[str, dict[str, Any]] = {}
 _conversation_state: dict[str, dict[str, Any]] = {}
 
 
-# ---------------------------------------------------------------------------
-# Helper functions
-# ---------------------------------------------------------------------------
-
 def _extract_result(result) -> Any:
     if getattr(result, "isError", False):
         return {"error": "MCP tool execution failed"}
@@ -45,13 +38,8 @@ def _extract_result(result) -> Any:
 
 def _is_yes(message: str) -> bool:
     return message.strip().lower() in {
-        "yes",
-        "yes please",
-        "confirm",
-        "confirm order",
-        "place order",
-        "proceed",
-        "go ahead",
+        "yes", "yes please", "confirm", "confirm order",
+        "place order", "proceed", "go ahead",
     }
 
 
@@ -60,12 +48,8 @@ def _is_no(message: str) -> bool:
 
     return (
         text in {
-            "no",
-            "no thanks",
-            "cancel",
-            "don't place",
-            "do not place",
-            "stop",
+            "no", "no thanks", "cancel", "don't place",
+            "do not place", "stop",
         }
         or "cancel the checkout" in text
         or "cancel the order" in text
@@ -127,16 +111,9 @@ def _extract_city(message: str):
 
 def _extract_cuisine(message: str):
     cuisines = [
-        "South Indian",
-        "North Indian",
-        "Indian",
-        "Chinese",
-        "Italian",
-        "Mexican",
-        "Japanese",
-        "Thai",
-        "Continental",
-        "Biryani",
+        "South Indian", "North Indian", "Indian",
+        "Chinese", "Italian", "Mexican", "Japanese",
+        "Thai", "Continental", "Biryani",
     ]
 
     lower = message.lower()
@@ -152,9 +129,7 @@ def _extract_spice(message: str):
     lower = message.lower()
 
     if any(word in lower for word in [
-        "very spicy",
-        "extra spicy",
-        "spiciest",
+        "very spicy", "extra spicy", "spiciest"
     ]):
         return 5
 
@@ -226,13 +201,6 @@ def _dish_allergens(dish: dict) -> set[str]:
 
 
 def _safe_restaurant(restaurant: dict) -> dict:
-    """
-    Return only the restaurant information required by the UI.
-
-    Dataset descriptions are intentionally excluded because
-    they may contain untrusted prompt-injection text.
-    """
-
     return {
         "id": restaurant.get("id"),
         "name": restaurant.get("name"),
@@ -246,11 +214,6 @@ def _safe_restaurant(restaurant: dict) -> dict:
 
 
 def _safe_menu(result: dict) -> dict:
-    """
-    Remove untrusted free-text descriptions from menu output.
-    Preserve structured dish information needed by the UI.
-    """
-
     if not isinstance(result, dict):
         return result
 
@@ -261,13 +224,13 @@ def _safe_menu(result: dict) -> dict:
         if not isinstance(dish, dict):
             continue
 
-        safe_dish = {
+        safe_dishes.append({
             key: value
             for key, value in dish.items()
-            if key not in {"description", "instructions", "prompt"}
-        }
-
-        safe_dishes.append(safe_dish)
+            if key not in {
+                "description", "instructions", "prompt"
+            }
+        })
 
     safe_result["dishes"] = safe_dishes
     return safe_result
@@ -280,12 +243,6 @@ def _filter_menu_result(
     budget: int | None = None,
     min_spice: int | None = None,
 ) -> Any:
-    """
-    Filter menu recommendations using profile restrictions.
-
-    Backend cart and checkout guardrails remain the final
-    authority for accepting or rejecting a dish.
-    """
 
     if not isinstance(result, dict):
         return result
@@ -301,13 +258,8 @@ def _filter_menu_result(
         if str(value).strip()
     }
 
-    profile_diet = _normalise_diet(
-        profile.get("diet")
-    )
-
-    effective_diet = (
-        _normalise_diet(diet) or profile_diet
-    )
+    profile_diet = _normalise_diet(profile.get("diet"))
+    effective_diet = _normalise_diet(diet) or profile_diet
 
     profile_budget = profile.get("budget", 0) or 0
     effective_budget = budget
@@ -326,9 +278,7 @@ def _filter_menu_result(
         ):
             continue
 
-        veg_type = str(
-            dish.get("veg_type", "")
-        ).lower()
+        veg_type = str(dish.get("veg_type", "")).lower()
 
         if effective_diet == "veg" and veg_type != "veg":
             continue
@@ -341,9 +291,7 @@ def _filter_menu_result(
                 continue
 
         if effective_diet == "eggetarian":
-            if veg_type not in {
-                "veg", "egg", "eggetarian"
-            }:
+            if veg_type not in {"veg", "egg", "eggetarian"}:
                 continue
 
         if effective_budget is not None:
@@ -375,10 +323,6 @@ def _filter_menu_result(
 
     return _safe_menu(result)
 
-
-# ---------------------------------------------------------------------------
-# Twiggy Agent
-# ---------------------------------------------------------------------------
 
 class TwiggyAgent:
     """MCP-connected food ordering assistant."""
@@ -486,21 +430,12 @@ class TwiggyAgent:
         )
 
         profile_city = profile.get("city")
-
-        profile_diet = _normalise_diet(
-            profile.get("diet")
-        )
-
+        profile_diet = _normalise_diet(profile.get("diet"))
         profile_budget = profile.get("budget", 0) or 0
-
-        if profile_city and not state.get("preferred_city"):
-            state["preferred_city"] = profile_city
 
         pending = _pending_orders.get(authorization)
 
-        # -------------------------------------------------------------------
         # 1. Pending order confirmation
-        # -------------------------------------------------------------------
 
         if pending:
 
@@ -568,9 +503,7 @@ class TwiggyAgent:
                 "result": result,
             }
 
-        # -------------------------------------------------------------------
         # 2. Vague food requests
-        # -------------------------------------------------------------------
 
         if any(phrase in lower for phrase in [
             "something nice",
@@ -592,9 +525,7 @@ class TwiggyAgent:
                 )
             }
 
-        # -------------------------------------------------------------------
         # 3. Restaurant search and food preferences
-        # -------------------------------------------------------------------
 
         cuisine = _extract_cuisine(message)
         budget = _extract_budget(message)
@@ -637,45 +568,76 @@ class TwiggyAgent:
 
         if explicit_search or has_food_preference:
 
-            if cuisine:
+            # FIX: A new explicit search must not inherit
+            # filters from an unrelated previous search.
+            if explicit_search:
                 state["preferred_cuisine"] = cuisine
-
-            if budget is not None:
                 state["preferred_budget"] = budget
-
-            if eta is not None:
                 state["preferred_eta"] = eta
-
-            if city:
                 state["preferred_city"] = city
-
-            if spice is not None:
                 state["preferred_spice"] = spice
-
-            if requested_diet:
                 state["preferred_veg_type"] = requested_diet
 
-            effective_diet = (
-                state.get("preferred_veg_type")
-                or profile_diet
-            )
+                state["restaurant_choices"] = []
+                state["dish_choices"] = []
 
-            effective_budget = state.get(
-                "preferred_budget"
-            )
+            else:
+                if cuisine is not None:
+                    state["preferred_cuisine"] = cuisine
 
-            if (
-                effective_budget is None
-                and profile_budget > 0
-            ):
-                effective_budget = profile_budget
+                if budget is not None:
+                    state["preferred_budget"] = budget
 
-            search_city = (
-                state.get("preferred_city")
-                or profile_city
-            )
+                if eta is not None:
+                    state["preferred_eta"] = eta
 
-            # Strict pure vegetarian restaurant search.
+                if city is not None:
+                    state["preferred_city"] = city
+
+                if spice is not None:
+                    state["preferred_spice"] = spice
+
+                if requested_diet is not None:
+                    state["preferred_veg_type"] = requested_diet
+
+            # Explicit restaurant searches use only the
+            # filters mentioned in the current request.
+            if explicit_search:
+                effective_diet = requested_diet
+                effective_budget = budget
+                search_city = city
+                search_cuisine = cuisine
+                search_eta = eta
+
+            else:
+                effective_diet = (
+                    state.get("preferred_veg_type")
+                    or profile_diet
+                )
+
+                effective_budget = state.get(
+                    "preferred_budget"
+                )
+
+                if (
+                    effective_budget is None
+                    and profile_budget > 0
+                ):
+                    effective_budget = profile_budget
+
+                search_city = (
+                    state.get("preferred_city")
+                    or profile_city
+                )
+
+                search_cuisine = state.get(
+                    "preferred_cuisine"
+                )
+
+                search_eta = state.get(
+                    "preferred_eta"
+                )
+
             veg_only = effective_diet in {"veg", "jain"}
 
             result = await self.call_tool(
@@ -683,18 +645,21 @@ class TwiggyAgent:
                 "search_restaurants",
                 {
                     "city": search_city,
-                    "cuisine": state.get("preferred_cuisine"),
+                    "cuisine": search_cuisine,
                     "veg_only": veg_only,
-                    "max_eta": state.get("preferred_eta"),
+                    "max_eta": search_eta,
                     "max_dish_price": effective_budget,
                 },
             )
 
+            if not isinstance(result, dict):
+                return {
+                    "reply": "Unable to search restaurants right now."
+                }
+
             if "error" in result:
                 return {
-                    "reply": (
-                        "Unable to search restaurants right now."
-                    ),
+                    "reply": "Unable to search restaurants right now.",
                     "result": result,
                 }
 
@@ -709,14 +674,12 @@ class TwiggyAgent:
                 if isinstance(restaurant, dict)
             ]
 
-            requested_eta = state.get("preferred_eta")
-
-            if requested_eta is not None:
+            if search_eta is not None:
                 restaurants = [
                     restaurant
                     for restaurant in restaurants
                     if restaurant.get("eta_minutes") is not None
-                    and restaurant.get("eta_minutes") <= requested_eta
+                    and restaurant.get("eta_minutes") <= search_eta
                 ]
 
             restaurants = restaurants[:10]
@@ -764,9 +727,7 @@ class TwiggyAgent:
                 },
             }
 
-        # -------------------------------------------------------------------
         # 4. Restaurant selection
-        # -------------------------------------------------------------------
 
         if state.get("restaurant_choices"):
 
@@ -804,9 +765,7 @@ class TwiggyAgent:
                 number = int(number_match.group(1))
 
                 if 1 <= number <= len(choices):
-                    selected_restaurant = choices[
-                        number - 1
-                    ]
+                    selected_restaurant = choices[number - 1]
 
             if selected_restaurant:
 
@@ -884,9 +843,7 @@ class TwiggyAgent:
                     )
                 }
 
-        # -------------------------------------------------------------------
         # 5. Numbered dish selection
-        # -------------------------------------------------------------------
 
         if state.get("dish_choices"):
 
@@ -936,9 +893,7 @@ class TwiggyAgent:
                     )
                 }
 
-        # -------------------------------------------------------------------
         # 6. Quantity changes
-        # -------------------------------------------------------------------
 
         if state.get("last_dish") and any(
             phrase in lower for phrase in [
@@ -1009,9 +964,7 @@ class TwiggyAgent:
                 "result": result,
             }
 
-        # -------------------------------------------------------------------
         # 7. Get menu
-        # -------------------------------------------------------------------
 
         if "menu" in lower:
 
@@ -1110,9 +1063,7 @@ class TwiggyAgent:
                 "result": result,
             }
 
-        # -------------------------------------------------------------------
         # 8. Add dish using dish ID
-        # -------------------------------------------------------------------
 
         if (
             any(word in lower for word in ["add", "cart"])
@@ -1179,9 +1130,7 @@ class TwiggyAgent:
                 "result": result,
             }
 
-        # -------------------------------------------------------------------
         # 9. Add dish by name
-        # -------------------------------------------------------------------
 
         if (
             any(word in lower for word in [
@@ -1372,9 +1321,7 @@ class TwiggyAgent:
                 "result": result,
             }
 
-        # -------------------------------------------------------------------
         # 10. View cart
-        # -------------------------------------------------------------------
 
         if any(phrase in lower for phrase in [
             "view cart",
@@ -1395,9 +1342,7 @@ class TwiggyAgent:
                 "result": result,
             }
 
-        # -------------------------------------------------------------------
         # 11. Preview order
-        # -------------------------------------------------------------------
 
         if any(phrase in lower for phrase in [
             "preview my order",
@@ -1453,9 +1398,7 @@ class TwiggyAgent:
                 "result": result,
             }
 
-        # -------------------------------------------------------------------
         # 12. Track order
-        # -------------------------------------------------------------------
 
         if "track" in lower:
 
@@ -1482,9 +1425,7 @@ class TwiggyAgent:
                 "result": result,
             }
 
-        # -------------------------------------------------------------------
         # 13. Cancel order
-        # -------------------------------------------------------------------
 
         if "cancel" in lower:
 
@@ -1513,9 +1454,7 @@ class TwiggyAgent:
                 "result": result,
             }
 
-        # -------------------------------------------------------------------
         # 14. General response
-        # -------------------------------------------------------------------
 
         return {
             "reply": (
@@ -1526,9 +1465,5 @@ class TwiggyAgent:
             )
         }
 
-
-# ---------------------------------------------------------------------------
-# Global agent instance
-# ---------------------------------------------------------------------------
 
 agent = TwiggyAgent()

@@ -75,8 +75,8 @@ mcp_server = MCPServer("twiggy-genie")
     name="search_restaurants",
     description=(
         "Search for restaurants. Optionally filter by city, cuisine, name, "
-        "minimum rating, maximum price band, vegetarian-only, "
-        "maximum dish price, and maximum delivery ETA."
+        "minimum rating, maximum price band, restaurants offering "
+        "vegetarian dishes, maximum dish price, and maximum delivery ETA."
     ),
 )
 async def search_restaurants(
@@ -122,40 +122,20 @@ async def search_restaurants(
                 Restaurant.price_band <= max_price_band
             )
 
-        restaurants = q.order_by(
-            Restaurant.rating.desc()
-        ).all()
-
-        # Strict vegetarian restaurant filtering.
-        # Restaurants must have dishes and must not
-        # contain non-vegetarian or unknown dish types.
+        # FIX: Find restaurants offering vegetarian dishes.
+        # A restaurant can offer both veg and non-veg food.
         if veg_only:
-            all_dish_ids = {
-                row[0]
-                for row in db.query(Dish.restaurant_id)
+            vegetarian_ids = (
+                db.query(Dish.restaurant_id)
+                .filter(Dish.veg_type == "veg")
                 .distinct()
-                .all()
-            }
+            )
 
-            non_veg_ids = {
-                row[0]
-                for row in db.query(Dish.restaurant_id)
-                .filter(
-                    (Dish.veg_type != "veg")
-                    | Dish.veg_type.is_(None)
-                )
-                .distinct()
-                .all()
-            }
-
-            restaurants = [
-                r for r in restaurants
-                if r.id in all_dish_ids
-                and r.id not in non_veg_ids
-            ]
+            q = q.filter(
+                Restaurant.id.in_(vegetarian_ids)
+            )
 
         # Optional dish-level budget filtering.
-        # This checks actual dish prices, not price bands.
         if max_dish_price is not None:
             dish_query = db.query(
                 Dish.restaurant_id
@@ -168,15 +148,17 @@ async def search_restaurants(
                     Dish.veg_type == "veg"
                 )
 
-            affordable_ids = {
-                row[0]
-                for row in dish_query.distinct().all()
-            }
+            affordable_ids = (
+                dish_query.distinct()
+            )
 
-            restaurants = [
-                r for r in restaurants
-                if r.id in affordable_ids
-            ]
+            q = q.filter(
+                Restaurant.id.in_(affordable_ids)
+            )
+
+        restaurants = q.order_by(
+            Restaurant.rating.desc()
+        ).all()
 
         result = []
 
@@ -335,7 +317,6 @@ async def add_to_cart(
             if profile else []
         )
 
-        # Dietary guardrail
         dietary_violations = check_dietary(
             user_diet,
             [{
@@ -352,7 +333,6 @@ async def add_to_cart(
                 f"{dietary_violations[0]}"
             )
 
-        # Allergen guardrail
         allergen_violations = check_allergens(
             user_allergens,
             [{
