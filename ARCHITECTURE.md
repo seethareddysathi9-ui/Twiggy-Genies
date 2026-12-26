@@ -1,17 +1,26 @@
-﻿# Twiggy Genie - System Architecture
+﻿ @'
+# Twiggy Genie - System Architecture
 
 ## 1. Overview
 
-Twiggy Genie is a conversational food ordering application built around the Model Context Protocol (MCP).
+Twiggy Genie is a conversational food-ordering application built around the Model Context Protocol (MCP).
 
-It connects a frontend chat interface to a FastAPI backend, a conversational agent, MCP commerce tools, and a PostgreSQL database.
+The system consists of:
+
+- A React frontend.
+- A FastAPI commerce backend.
+- A conversational agent.
+- A remote MCP server.
+- A PostgreSQL database hosted on Neon.
+
+The conversational agent uses MCP tools to interact with commerce functionality instead of directly implementing each operation.
 
 ## 2. High-Level Architecture
 
 ```text
 +-----------------------------+
 |       React Frontend        |
-|     Chat User Interface     |
+|      Chat Interface         |
 +--------------+--------------+
                |
                | HTTP Requests
@@ -32,8 +41,7 @@ It connects a frontend chat interface to a FastAPI backend, a conversational age
 | Intent Understanding        |
 | Conversation Context        |
 | Preference Handling         |
-| Clarification                |
-| Safety Checks               |
+| Clarification               |
 +--------------+--------------+
                |
                | MCP Client
@@ -41,36 +49,30 @@ It connects a frontend chat interface to a FastAPI backend, a conversational age
 +-----------------------------+
 |       MCP Server            |
 |                             |
-| search_restaurants          |
-| get_menu                    |
-| add_to_cart                 |
-| view_cart                   |
-| preview_order               |
-| place_order                 |
-| track_order                 |
-| cancel_order                |
+| Eight Commerce Tools        |
+| Authentication              |
+| Input Validation            |
+| Order Guardrails            |
 +--------------+--------------+
                |
+               | Shared Commerce Logic
                v
 +-----------------------------+
 |       PostgreSQL            |
 |                             |
-| Users                       |
-| User Profiles               |
-| Restaurants                 |
-| Dishes                      |
-| Carts                       |
-| Cart Items                  |
-| Orders                      |
-| Order Items                 |
+| Users and Profiles          |
+| Restaurants and Dishes      |
+| Carts and Orders            |
 +-----------------------------+
 ```
+
+The FastAPI application hosts both the REST API and MCP server. Commerce logic is shared where applicable to avoid inconsistent business rules.
 
 ## 3. Main Components
 
 ### 3.1 Frontend
 
-The frontend provides the conversational interface through which users interact with Twiggy Genie.
+The frontend provides the conversational interface.
 
 Responsibilities:
 
@@ -79,7 +81,9 @@ Responsibilities:
 - Support cart and order interactions.
 - Display conversational responses.
 
-Technologies: React, TypeScript, Vite, and Tailwind CSS.
+Technology: React and Vite.
+
+Deployment: Vercel.
 
 ### 3.2 FastAPI Backend
 
@@ -95,6 +99,8 @@ Responsibilities:
 - Agent chat endpoint.
 - Database interaction.
 
+Deployment: Render.
+
 ### 3.3 Conversational Agent
 
 The agent processes user messages and coordinates MCP tool calls.
@@ -104,14 +110,16 @@ Responsibilities:
 - Identify user intent.
 - Maintain conversational context.
 - Ask clarification questions when needed.
-- Apply profile preferences.
+- Apply available profile preferences.
 - Coordinate restaurant discovery and ordering operations.
 
-The current implementation uses deterministic conversational logic.
+The current implementation uses deterministic conversational logic rather than an LLM-based tool-calling agent.
 
 ### 3.4 MCP Server
 
-The MCP server exposes commerce functionality as tools that an MCP-compatible client can invoke.
+The MCP server exposes commerce functionality through Streamable HTTP.
+
+Endpoint: `/mcp`
 
 Available tools:
 
@@ -125,6 +133,8 @@ Available tools:
 | place_order | Place a confirmed order |
 | track_order | Track an order |
 | cancel_order | Cancel an order |
+
+The server uses the MCP SDK and accepts authenticated requests from compatible MCP clients.
 
 ### 3.5 Database
 
@@ -141,60 +151,134 @@ Main entities:
 - Orders
 - Order Items
 
-SQLAlchemy is used for database operations.
+SQLAlchemy manages database operations.
+
+The database contains 120 restaurants and 3,000 dishes imported from the supplied dataset.
 
 ## 4. Request Flow
 
 A typical restaurant discovery request follows this flow:
 
 1. The user enters a message in the frontend.
-2. The frontend sends the message to the FastAPI agent endpoint.
-3. The backend validates the user's authentication.
-4. The backend retrieves the user's profile preferences.
-5. The conversational agent interprets the request.
-6. The agent invokes the required MCP tool.
-7. The MCP server processes the operation.
-8. The backend retrieves the result.
+2. The frontend sends the message to the agent API.
+3. The backend validates authentication.
+4. The agent interprets the request and available preferences.
+5. The agent invokes the required MCP tool.
+6. The MCP server validates and processes the operation.
+7. The commerce logic accesses the database when required.
+8. The MCP tool returns its result.
 9. The agent generates a conversational response.
 10. The frontend displays the response.
 
-## 5. Security and Safety
+## 5. Authentication
 
-Twiggy Genie incorporates the following safeguards:
+Protected operations require user authentication.
 
-- Authentication for protected API operations.
-- User-specific cart and order isolation.
+The backend supports user signup and login. An authenticated user can access their own profile and commerce data.
+
+For automated evaluation, the endpoint:
+
+`POST /api/eval/token`
+
+creates a fresh user profile and returns a token usable with the MCP server.
+
+The MCP endpoint is:
+
+`https://twiggy-genie-backend-oy81.onrender.com/mcp`
+
+Authentication and cart isolation have been tested. Complete order-isolation behavior requires further verification.
+
+## 6. Order Confirmation Flow
+
+Order placement is separated into two stages.
+
+### Stage 1: Preview
+
+The `preview_order` tool:
+
+- Reviews the current cart.
+- Applies applicable business guardrails.
+- Generates an order preview.
+- Returns a confirmation ID.
+
+### Stage 2: Confirmation
+
+The `place_order` tool requires the confirmation ID returned by the preview stage.
+
+The confirmation ID is handled by backend business logic rather than relying only on the agent's conversational instructions.
+
+This separation is intended to prevent order placement without a valid preview and confirmation.
+
+Expiration, repeated confirmation handling, and hidden edge cases require further verification.
+
+## 7. Security and Safety
+
+The application includes the following safeguards:
+
+- Authentication for protected operations.
+- User-specific cart and order ownership.
 - Dietary preference filtering.
 - Allergen-aware menu filtering.
 - Order confirmation before placement.
 - Additional approval for high-value orders.
-- Protection against repeated confirmation use.
-- Validation of order state before execution.
-- Untrusted restaurant and dish descriptions are treated as data, not instructions.
+- Restaurant and dish descriptions treated as untrusted data.
 
-## 6. Evaluation
+These safeguards are implemented in application logic where applicable. Implementation does not imply that every hidden safety scenario has been verified.
+
+## 8. Evaluation
 
 The project includes an M6 evaluation runner containing 25 conversational test cases.
 
-The latest run recorded:
+The latest recorded run:
 
-- Total requests: 25
-- HTTP-level passed: 25
-- HTTP-level failed: 0
-- API response success rate: 100%
-- Average latency: 16.906 seconds
+| Metric | Result |
+|---|---:|
+| Total requests | 25 |
+| HTTP-level passed | 25 |
+| HTTP-level failed | 0 |
+| HTTP response check pass rate | 100% |
+| Average latency | 16.906 seconds |
 
-The evaluation runner measures HTTP response success and latency. Semantic correctness, safety violations, tool-call counts, and model cost require separate evaluation or instrumentation.
+PASS means an HTTP 200 response with a non-empty reply.
 
-## 7. Future Enhancements
+The current runner does not fully measure:
 
+- Semantic task success.
+- Constraint violations.
+- Tool-call counts.
+- Model cost.
+
+## 9. Current Limitations
+
+- Deterministic conversational logic rather than an LLM-based agent.
+- Saved dietary-profile enforcement is not fully verified in deployment.
+- Multi-turn behavior requires further testing.
+- Semantic evaluation is limited.
+- Streaming responses and visible tool-call traces are not verified features.
+
+## 10. Future Enhancements
+
+- LLM-based tool calling.
 - Streaming agent responses.
 - Visible MCP tool execution traces.
 - Improved live cart synchronization.
-- More extensive semantic evaluation.
-- Production deployment and monitoring.
-- Improved conversational experience.
+- More comprehensive semantic and safety evaluation.
+- Production monitoring.
 
 ---
 
 **Twiggy Genie - AI recommends. Humans approve.**
+'@ | Set-Content -Path .\ARCHITECTURE.md -Encoding UTF8
+``` id="4b14e2"
+
+Then commit only this file:
+
+```powershell
+git add ARCHITECTURE.md
+git commit -m "Clarify system architecture and limitations"
+git push origin main
+```
+
+I made one important correction: your earlier diagram implied that every REST operation passes through the agent. The revised version distinguishes the agent flow from shared backend commerce logic.
+
+After this, your two main documentation files will be updated. We can move to preparing your walkthrough without changing the working application.
